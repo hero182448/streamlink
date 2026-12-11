@@ -1,5 +1,7 @@
+# ruff: file-ignore[global-statement]
 from __future__ import annotations
 
+import argparse
 import importlib.metadata
 import logging
 import os
@@ -41,6 +43,7 @@ from streamlink_cli.constants import (
 )
 from streamlink_cli.exceptions import StreamlinkCLIError
 from streamlink_cli.output import FileOutput, HTTPOutput, PlayerOutput
+from streamlink_cli.setup_args import setup_args_from_stdin
 from streamlink_cli.show_matchers import show_matchers
 from streamlink_cli.streamrunner import StreamRunner
 from streamlink_cli.utils import Formatter, datetime
@@ -48,7 +51,6 @@ from streamlink_cli.utils.versioncheck import check_version
 
 
 if TYPE_CHECKING:
-    import argparse
     from collections.abc import Mapping
 
     from streamlink.plugin import Plugin
@@ -165,7 +167,7 @@ def create_output(formatter: Formatter) -> FileOutput | PlayerOutput:
             except OSError as err:
                 raise StreamlinkCLIError(f"Failed to create pipe: {err}") from err
         elif args.player_http:
-            http = create_http_server()
+            http = create_http_server(host="127.0.0.1", port=0)
 
         if args.record:
             if args.record == "-":
@@ -229,7 +231,7 @@ def output_stream_http(
                 + " You must specify the path to a player executable with --player.",
             )
 
-        server = create_http_server()
+        server = create_http_server(host="127.0.0.1", port=0)
         player = output = PlayerOutput(
             path=args.player,
             args=args.player_args,
@@ -246,7 +248,7 @@ def output_stream_http(
         except OSError as err:
             raise StreamlinkCLIError(f"Failed to start player: {args.player} ({err})") from err
     else:
-        server = create_http_server(args.player_external_http_interface, port)
+        server = create_http_server(host=args.player_external_http_interface, port=port)
         player = None
 
         log.info("Starting server, access with one of:")
@@ -264,9 +266,12 @@ def output_stream_http(
         user_agent = server.request.headers.get("User-Agent") or "unknown player"
         log.info(f"Got HTTP request from {user_agent}")
 
+        retry_streams = args.retry_streams or 10
+        retry_max = args.retry_max or 0
+        retry_attempts = 0
         stream_fd = prebuffer = None
         while not stream_fd and (not player or player.running):
-            try:
+            try:  # ruff: ignore[too-many-statements-in-try-clause]
                 if not initial_streams_used:
                     streams = initial_streams
                     initial_streams_used = True
@@ -276,20 +281,35 @@ def output_stream_http(
                 for stream_name in (resolve_stream_name(streams, s) for s in args.stream):
                     if stream_name in streams:
                         stream = streams[stream_name]
+                        retry_attempts = 0
                         break
                 else:
-                    log.info("Stream not available, will re-fetch streams in 10 sec")
-                    sleep(10)
+                    if retry_attempts >= retry_max > 0:
+                        continuous = False
+                        break
+                    log.info(f"Stream not available, re-fetching streams in {retry_streams:.1f} second(s)")
+                    retry_attempts += 1
+                    sleep(retry_streams)
                     continue
             except PluginError as err:
-                log.error(f"Unable to fetch new streams: {err}")
+                if retry_attempts >= retry_max > 0:
+                    continuous = False
+                    break
+                log.error(f"Unable to fetch new streams, retrying in {retry_streams:.1f} second(s): {err}")
+                retry_attempts += 1
+                sleep(retry_streams)
                 continue
 
-            try:
-                log.info(f"Opening stream: {stream_name} ({type(stream).shortname()})")
-                stream_fd, prebuffer = open_stream(stream)
-            except StreamError as err:
-                log.error(err)
+            for i in range(args.retry_open):
+                try:
+                    log.info(f"Opening stream: {stream_name} ({type(stream).shortname()})")
+                    stream_fd, prebuffer = open_stream(stream)
+                    break
+                except StreamError as err:
+                    log.error(f"Try {i + 1}/{args.retry_open}: Could not open stream {stream} ({err})")
+            else:
+                server.shutdown()
+                raise StreamlinkCLIError(f"Could not open stream {stream}, tried {args.retry_open} times, exiting")
 
         if stream_fd and prebuffer:
             log.debug("Writing stream to player")
@@ -297,6 +317,7 @@ def output_stream_http(
             try:
                 stream_runner.run(prebuffer)
             except OSError as err:
+                server.shutdown()
                 raise StreamlinkCLIError() from err
 
         if not continuous:
@@ -524,7 +545,7 @@ def fetch_streams_with_retry(plugin: Plugin, interval: float, count: int) -> Map
         streams = None
 
     if not streams:
-        log.info(f"Waiting for streams, retrying every {interval} second(s)")
+        log.info(f"Waiting for streams, retrying every {interval:.1f} second(s)")
     attempts = 0
 
     while not streams:
@@ -585,19 +606,24 @@ def format_valid_streams(plugin: Plugin, streams: Mapping[str, Stream]) -> str:
     return delimiter.join(validstreams)
 
 
+def close_output():
+    if not output:  # pragma: no cover
+        return
+    with suppress(KeyboardInterrupt):
+        output.close()
+
+
 def handle_url_wrapper() -> int:
     exit_code = 0
     try:
         handle_url()
     except KeyboardInterrupt:
-        # Close output
-        if output:
-            try:
-                output.close()
-            except KeyboardInterrupt:
-                pass
+        close_output()
         console.msg("Interrupted! Exiting...")
         exit_code = 128 + signal.SIGINT
+    except Exception:
+        close_output()
+        raise
     finally:
         if stream_fd:
             try:
@@ -620,7 +646,7 @@ def handle_url():
 
     """
 
-    try:
+    try:  # ruff: ignore[too-many-statements-in-try-clause]
         pluginname, pluginclass, resolved_url = streamlink.resolve_url(args.url)
         log.info(f"Found matching plugin {pluginname} for URL {args.url}")
 
@@ -686,7 +712,7 @@ def check_version_wrapper() -> int:
     force = args.version_check
 
     try:
-        latest = check_version(force=force)
+        latest = check_version(session=streamlink, force=force)
         if not force:
             return 0
         if latest:
@@ -730,8 +756,9 @@ def load_plugins(session: Streamlink, dirs: list[Path], showwarning: bool = True
 
 
 def setup_args(
-    parser: argparse.ArgumentParser,
+    parser: ArgumentParser,
     config_files: list[Path] | None = None,
+    args_from_stdin: list[str] | None = None,
     ignore_unknown: bool = False,
 ):
     """Parses arguments."""
@@ -742,7 +769,11 @@ def setup_args(
     prefix = parser.fromfile_prefix_chars or "@"
     configs = [f"{prefix}{config_file}" for config_file in config_files or []]
 
-    args, unknown = parser.parse_known_args(configs + arglist)
+    try:
+        args, unknown = parser.parse_known_args(configs + (args_from_stdin or []) + arglist)
+    except argparse.ArgumentError as err:
+        raise StreamlinkCLIError(f"{parser.prog}: error: {err}", code=2) from err
+
     if unknown and not ignore_unknown:
         # output the same text as parser.error(), but raise a StreamlinkCLIError
         usage = parser.format_usage()
@@ -760,11 +791,15 @@ def setup_args(
     args.silent_log = any(getattr(args, attr) for attr in QUIET_OPTIONS)
 
 
-def setup_config_args(parser, ignore_unknown=False):
+def setup_config_args(
+    parser: ArgumentParser,
+    args_from_stdin: list[str] | None = None,
+    ignore_unknown: bool = False,
+):
     if args.no_config:
         return
 
-    config_files = []
+    config_files: list[Path] = []
 
     if args.config:
         # We want the config specified last to get the highest priority
@@ -792,7 +827,12 @@ def setup_config_args(parser, ignore_unknown=False):
                 break
 
     if config_files:
-        setup_args(parser, config_files, ignore_unknown=ignore_unknown)
+        setup_args(
+            parser,
+            config_files=config_files,
+            args_from_stdin=args_from_stdin,
+            ignore_unknown=ignore_unknown,
+        )
 
 
 def setup_signals():
@@ -962,9 +1002,16 @@ def setup_logger() -> None:
 
 
 def setup(parser: ArgumentParser) -> None:
-    setup_args(parser, ignore_unknown=True)
-    # call argument set up as early as possible to load args from config files
-    setup_config_args(parser, ignore_unknown=True)
+    # TODO: py310 support end: set filter in warnings.catch_warnings()
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter(action="ignore", category=StreamlinkDeprecationWarning)
+
+        setup_args(parser, ignore_unknown=True)
+        if args_from_stdin := setup_args_from_stdin(parser, args.args_from_stdin):
+            setup_args(parser, args_from_stdin=args_from_stdin, ignore_unknown=True)
+
+        # call argument setup as early as possible to load args from config files
+        setup_config_args(parser, args_from_stdin=args_from_stdin, ignore_unknown=True)
 
     setup_console()
     setup_logger()
@@ -974,8 +1021,9 @@ def setup(parser: ArgumentParser) -> None:
     setup_plugins(streamlink, not args.no_plugin_sideloading, args.plugin_dirs)
     setup_plugin_args(streamlink, parser)
     # call setup args again once the plugin specific args have been added
-    setup_args(parser)
-    setup_config_args(parser)
+    # deprecation warnings are emitted here
+    setup_args(parser, args_from_stdin=args_from_stdin)
+    setup_config_args(parser, args_from_stdin=args_from_stdin)
 
     # update the logging level if changed by a plugin specific config
     logger.root.setLevel(args.loglevel if not args.silent_log else logger.NONE)
@@ -1023,7 +1071,8 @@ def main():
         parser = build_parser()
         setup(parser)
     except StreamlinkCLIError as err:
-        sys.stderr.write(f"{err}\n")
+        if sys.stderr:
+            sys.stderr.write(f"{err}\n")
         raise SystemExit(err.code) from None
 
     try:

@@ -4,6 +4,8 @@ import unittest
 from binascii import hexlify
 from functools import partial
 from threading import Event, Thread
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import requests_mock
@@ -11,6 +13,10 @@ import requests_mock
 from streamlink import Streamlink
 from streamlink.stream.hls import HLSStream, HLSStreamWorker as _HLSStreamWorker, HLSStreamWriter as _HLSStreamWriter
 from tests.testutils.handshake import Handshake
+
+
+if TYPE_CHECKING:
+    import pytest
 
 
 TIMEOUT_AWAIT_READ = 5
@@ -155,7 +161,7 @@ class HLSStreamReadThread(Thread):
             return self.writer_close()
 
         self.writer_close = self.reader.writer.close
-        self.reader.writer.close = _await_read_then_close  # type: ignore[assignment, ty:invalid-assignment]
+        self.reader.writer.close = _await_read_then_close  # type: ignore[assignment]
 
     def run(self):
         while not self.reader.buffer.closed:
@@ -195,11 +201,13 @@ class TestMixinStreamHLS(unittest.TestCase):
     stream: HLSStream
     thread: HLSStreamReadThread
 
+    caplog: pytest.LogCaptureFixture
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # FIXME: fix HTTPSession.request()
         # don't sleep on mocked HTTP request failures
-        self._patch_http_retry_sleep = patch("streamlink.session.http.time.sleep")
+        self._patch_http_retry_sleep = patch("streamlink.session.http.time", SimpleNamespace(sleep=lambda _: None))
         self.mocker = requests_mock.Mocker()
         self.mocks = {}
 

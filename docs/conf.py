@@ -42,12 +42,16 @@ extensions = [
     "ext_plugins",
     "ext_releaseref",
 ]
-if "no_intersphinx" in tags:  # type: ignore[name-defined, ty:unresolved-reference]  # noqa: F821
+if "no_intersphinx" in tags:  # type: ignore[name-defined, ty:unresolved-reference]  # ruff: ignore[undefined-name]
     extensions.remove("sphinx.ext.intersphinx")
 
 exclude_patterns = ["_build", "_applications.rst"]
 
 templates_path = ["_templates"]
+
+suppress_warnings = [
+    "design.card_legacy",
+]
 
 
 # -- Options for autodoc -------------------------------------------------------
@@ -129,7 +133,7 @@ html_sidebars = {
         "sidebar/scroll-end.html",
     ],
 }
-if "no_github_buttons" in tags:  # type: ignore[name-defined, ty:unresolved-reference]  # noqa: F821
+if "no_github_buttons" in tags:  # type: ignore[name-defined, ty:unresolved-reference]  # ruff: ignore[undefined-name]
     html_sidebars.get("**", []).remove("sidebar/github-buttons.html")
 
 html_domain_indices = False
@@ -141,7 +145,7 @@ html_show_sourcelink = False
 
 # Only include the man page in builds with the "man" tag set: via `-t man` (see Makefile)
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-tags
-if "man" not in tags:  # type: ignore[name-defined, ty:unresolved-reference]  # noqa: F821
+if "man" not in tags:  # type: ignore[name-defined, ty:unresolved-reference]  # ruff: ignore[undefined-name]
     exclude_patterns.append("_man.rst")
 
 man_pages = [

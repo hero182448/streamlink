@@ -94,7 +94,7 @@ class ProgressFormatter:
                 try:
                     for idx, fn, _ in variable:
                         static[idx] = fn(max_width)
-                except Exception:
+                except Exception:  # ruff: ignore[try-except-continue]
                     continue
                 break
 
@@ -184,8 +184,8 @@ class Progress(Thread):
     def close(self):
         self._wait.set()
 
-    def write(self, chunk: bytes):
-        size = len(chunk)
+    def write(self, data: bytes):
+        size = len(data)
         with self._lock:
             self.overall += size
             self.written += size

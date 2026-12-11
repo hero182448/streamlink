@@ -39,6 +39,7 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Topic :: Internet :: WWW/HTTP",
   "Topic :: Multimedia :: Sound/Audio",
   "Topic :: Multimedia :: Video",
@@ -57,9 +58,9 @@ dependencies = [
   "certifi",
   "exceptiongroup ; python_version<'3.11'",
   "isodate",
-  "lxml >=4.6.4,<7",
+  "lxml >=5.0.0,<8",
   "pycountry",
-  "pycryptodome >=3.4.3,<4",
+  "pycryptodome >=3.4.3,<5",
   "PySocks >=1.5.6,!=1.5.7",
   "requests >=2.30.0,<3",
   "trio >=0.25.0,<1 ; python_version>='3.13'",
@@ -107,39 +108,38 @@ test = [
   "freezegun >=1.5.0",
 ]
 lint = [
-  "ruff ==0.15.12",
+  "ruff ==0.17.5",
 ]
 typing = [
   { include-group = "test" },
   { include-group = "docs" },
   { include-group = "script" },
-  "ty ==0.0.33",
-  "mypy[faster-cache] ==1.20.2",
+  # tools and typing dependencies
+  "ty ==1.0.0",
+  "mypy[faster-cache] ==2.4.1",
   "typing-extensions >=4.0.0",
+  # dependency overrides
+  "requests >=2.34.0,!=2.34.1",
+  # dependency type-stubs
   "lxml-stubs",
-  "trio-typing",
   "types-docutils",
-  "types-freezegun",
-  "types-requests",
-  "types-setuptools",
-  "types-urllib3",
 ]
 docs = [
   { include-group = "dev" },
-  "sphinx >=7.0.0,<10",
+  "sphinx >=7.0.0,<9",  # ignore Sphinx v9: sphinx-doc/sphinx#14332
   "furo ==2025.12.19",
   "myst-parser >=4.0.0,<6",
-  "sphinx-design >=0.6.0,<0.8",
+  "sphinx-design >=0.6.0,<0.9",
 ]
 build = [
   { include-group = "dev" },
-  "shtab",
   "build",
 ]
 script = [
   "inflection",
   "jinja2",
   "requests",
+  "shtab >=1.9.0",
 ]
 all = [
   { include-group = "test" },
@@ -263,6 +263,12 @@ exclude = [
 
 [tool.ruff.lint]
 select = [
+  "correctness",
+  "suspicious",
+#  "complexity",
+  "performance",
+  "style",
+
   # pycodestyle
   "E",
   "W",
@@ -312,34 +318,35 @@ select = [
   "RUF",
 ]
 ignore = [
-  "A003",  # builtin-attribute-shadowing
-  "A005",  # stdlib-module-shadowing
-  "ASYNC109",  # async-function-with-timeout
-  "B901",  # return-in-generator
-  "C408",  # unnecessary-collection-call
-  "ISC003",  # explicit-string-concatenation
-  "PLC1901",  # compare-to-empty-string
-  "PLC2801",  # unnecessary-dunder-call
-  "PLW2901",  # redefined-loop-name
-  "RUF021",  # parenthesize-chained-operators
-  "RUF022",  # unsorted-dunder-all
-  "RUF027",  # missing-f-string-syntax
+  "async-function-with-timeout",
+  "blind-except",
+  "builtin-attribute-shadowing",
+  "compare-to-empty-string",
+  "escape-sequence-in-docstring",
+  "explicit-string-concatenation",
+  "math-constant",
+  "missing-f-string-syntax",
+  "missing-trailing-comma",  # already covered by ruff's formatter
+  "parenthesize-chained-operators",
+  "raise-vanilla-class",
+  "redefined-loop-name",
+  "return-in-generator",
+  "stdlib-module-shadowing",
+  "subclass-builtin",
+  "unnecessary-collection-call",
+  "unnecessary-dunder-call",
+  "unsorted-dunder-all",
 ]
 future-annotations = true
 
 [tool.ruff.lint.per-file-ignores]
-"__init__.py" = ["F401"]
-"build_backend/__init__.py" = ["RUF067"]
+"__init__.py" = ["unused-import"]
 "docs/**" = ["INP"]
 "script/**" = ["INP"]
-"src/streamlink/__init__.py" = ["I", "RUF067"]
-"src/streamlink/_version.py" = ["I"]
-"src/streamlink/plugins/*" = ["RUF012"]
-"src/streamlink/session/http_useragents.py" = ["E501"]
-"src/streamlink/webbrowser/cdp/devtools/*" = ["E303", "E501", "F401", "TC"]
-"src/streamlink_cli/main.py" = ["PLW0603"]
-"tests/**" = ["RUF012"]
-"tests/**/__init__.py" = ["RUF067"]
+"src/streamlink/plugins/*" = ["mutable-class-default"]
+"src/streamlink/webbrowser/cdp/devtools/*" = ["TC", "line-too-long", "too-many-blank-lines", "unused-import"]
+"tests/**" = ["mutable-class-default"]
+"tests/**/__init__.py" = ["non-empty-init-module"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["streamlink", "streamlink_cli"]
@@ -370,6 +377,12 @@ allow-multiline = false
 [tool.ty.environment]
 python-platform = "all"
 
+[[tool.ty.overrides]]
+include = ["build_backend", "docs", "src", "tests"]
+
+[tool.ty.overrides.rules]
+incompatible-mutable-override = "ignore"  # TODO: don't ignore this rule
+
 [tool.ty.src]
 exclude = [
   "src/streamlink/packages/**",
@@ -380,6 +393,7 @@ exclude = [
 # https://mypy.readthedocs.io/en/stable/config_file.html
 [tool.mypy]
 python_version = "3.10"
+follow_untyped_imports = true
 show_error_codes = true
 show_error_context = true
 show_column_numbers = true

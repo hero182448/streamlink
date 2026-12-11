@@ -51,6 +51,8 @@ def log(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, output:
         params["filename"] = request.getfixturevalue("logfile")
 
     fakeroot = getLogger("streamlink.test")
+    assert fakeroot.parent is logger.root
+    fakeroot.handlers = fakeroot.parent.handlers.copy()
 
     monkeypatch.setattr("streamlink.logger.root", fakeroot)
     monkeypatch.setattr("streamlink.utils.times.LOCAL", timezone.utc)
@@ -61,6 +63,7 @@ def log(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, output:
         assert handler is None
     else:
         assert isinstance(handler, logging.StreamHandler)
+        assert not any(type(handler) is logging.NullHandler for handler in fakeroot.handlers)
 
     yield fakeroot
 
@@ -69,7 +72,7 @@ def log(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, output:
     if handler:
         handler.close()
         fakeroot.removeHandler(handler)
-    assert not fakeroot.handlers
+    assert all(type(handler) is logging.NullHandler for handler in fakeroot.handlers)
 
 
 class TestLogging:
@@ -83,7 +86,7 @@ class TestLogging:
     ):
         params = getattr(request, "param", {})
 
-        with pytest.raises(Exception) as cm:  # noqa: PT011
+        with pytest.raises(Exception) as cm:  # ruff: ignore[pytest-raises-too-broad]
             logger.basicConfig(stream=output, **params)
 
         return cm.value
@@ -92,6 +95,7 @@ class TestLogging:
         assert isinstance(logger.root, StreamlinkLogger)
         assert logger.root.name == "streamlink"
         assert logger.root.parent is logging.root
+        assert [type(handler) for handler in logger.root.handlers] == [logging.NullHandler]
 
     def test_get_logger(self):
         child_a = getLogger("streamlink.test")
@@ -129,8 +133,8 @@ class TestLogging:
     )
     def test_level_names(self, name: str, level: int):
         assert logging.getLevelName(level) == name
-        assert logging.getLevelName(name) == level
-        assert logging.getLevelName(name.upper()) == level
+        assert logging.getLevelName(name) == level  # type: ignore[ty:deprecated]
+        assert logging.getLevelName(name.upper()) == level  # type: ignore[ty:deprecated]
 
     def test_levels_list(self):
         assert logger.levels == ["none", "critical", "error", "warning", "info", "debug", "trace", "all"]
@@ -339,7 +343,7 @@ class TestLogging:
 
         handler = log.handlers[0]
         assert isinstance(handler, logging.StreamHandler)
-        handler.setStream(output_ascii)  # type: ignore  # Expected: Never ???
+        handler.setStream(output_ascii)
 
         log.info("Bär: 🐻")
         assert getvalue(output) == "[test][info] Bär: 🐻\n"
@@ -347,7 +351,7 @@ class TestLogging:
 
     @pytest.mark.parametrize("log", [pytest.param({"stream": None}, id="no-stdout")], indirect=["log"])
     def test_no_stream(self, log: StreamlinkLogger):
-        assert not log.handlers
+        assert all(type(handler) is logging.NullHandler for handler in log.handlers)
 
     @pytest.mark.parametrize(
         "errno",
@@ -382,10 +386,10 @@ class TestLogging:
 
     def test_logfile(self, logfile: Path, log: StreamlinkLogger, output: TextIOWrapper):
         log.setLevel("info")
-        log.info("Hello world, Γειά σου Κόσμε, こんにちは世界")  # noqa: RUF001
+        log.info("Hello world, Γειά σου Κόσμε, こんにちは世界")  # ruff: ignore[ambiguous-unicode-character-string]
         log.handlers[0].flush()
         with logfile.open("r", encoding="utf-8") as fh:
-            assert fh.read() == "[test][info] Hello world, Γειά σου Κόσμε, こんにちは世界\n"  # noqa: RUF001
+            assert fh.read() == "[test][info] Hello world, Γειά σου Κόσμε, こんにちは世界\n"  # ruff: ignore[ambiguous-unicode-character-string]
 
 
 class TestCaptureWarnings:
@@ -410,13 +414,58 @@ class TestCaptureWarnings:
 
     @pytest.mark.parametrize("log", [{"capture_warnings": True}], indirect=["log"])
     @pytest.mark.parametrize(
-        ("warning", "expected", "origin"),
+        ("level", "warning", "expected"),
         [
-            (("Test warning", UserWarning), "[warnings][userwarning] Test warning\n", True),
-            (("Test warning", DeprecationWarning), "[warnings][deprecationwarning] Test warning\n", True),
-            (("Test warning", FutureWarning), "[warnings][futurewarning] Test warning\n", True),
-            (("Test warning", StreamlinkWarning), "[warnings][streamlinkwarning] Test warning\n", False),
-            (("Test warning", StreamlinkDeprecationWarning), "[warnings][streamlinkdeprecation] Test warning\n", False),
+            pytest.param(
+                logging.INFO,
+                ("Test warning", UserWarning),
+                "[userwarning][warning] Test warning\n",
+            ),
+            pytest.param(
+                logging.INFO,
+                ("Test warning", DeprecationWarning),
+                "[deprecationwarning][warning] Test warning\n",
+            ),
+            pytest.param(
+                logging.INFO,
+                ("Test warning", FutureWarning),
+                "[futurewarning][warning] Test warning\n",
+            ),
+            pytest.param(
+                logging.INFO,
+                ("Test warning", StreamlinkWarning),
+                "[streamlink][warning] Test warning\n",
+            ),
+            pytest.param(
+                logging.INFO,
+                ("Test warning", StreamlinkDeprecationWarning),
+                "[streamlinkdeprecation][warning] Test warning\n",
+            ),
+            pytest.param(
+                logging.DEBUG,
+                ("Test warning", UserWarning),
+                "[userwarning][warning] Test warning (%file%:%lineno%)\n",
+            ),
+            pytest.param(
+                logging.DEBUG,
+                ("Test warning", DeprecationWarning),
+                "[deprecationwarning][warning] Test warning (%file%:%lineno%)\n",
+            ),
+            pytest.param(
+                logging.DEBUG,
+                ("Test warning", FutureWarning),
+                "[futurewarning][warning] Test warning (%file%:%lineno%)\n",
+            ),
+            pytest.param(
+                logging.DEBUG,
+                ("Test warning", StreamlinkWarning),
+                "[streamlink][warning] Test warning (%file%:%lineno%)\n",
+            ),
+            pytest.param(
+                logging.DEBUG,
+                ("Test warning", StreamlinkDeprecationWarning),
+                "[streamlinkdeprecation][warning] Test warning (%file%:%lineno%)\n",
+            ),
         ],
     )
     def test_capture(
@@ -424,14 +473,14 @@ class TestCaptureWarnings:
         recwarn: pytest.WarningsRecorder,
         log: StreamlinkLogger,
         output: TextIOWrapper,
+        level: int,
         warning: tuple[str, type[Warning]],
         expected: str,
-        origin: bool,
     ):
+        log.setLevel(level)
         lineno = self._warn([warning])
-        expected += f"  {__file__}:{lineno}\n" if origin else ""
         assert recwarn.list == []
-        assert getvalue(output) == expected
+        assert getvalue(output) == expected.replace("%file%", __file__).replace("%lineno%", str(lineno))
 
     @pytest.mark.parametrize("log", [{"capture_warnings": True}], indirect=["log"])
     def test_capture_logrecord(
@@ -456,13 +505,13 @@ class TestCaptureWarnings:
             for r in caplog.records
         ] == [
             (
-                "warnings",
                 "userwarning",
+                "warning",
                 __file__,
                 path.name,
                 path.stem,
                 lineno,
-                f"Test warning\n  {__file__}:{lineno}",
+                f"Test warning ({__file__}:{lineno})",
             ),
         ]
 
@@ -475,10 +524,10 @@ class TestCaptureWarnings:
     ):
         lineno = self._warn([("foo", DeprecationWarning), ("bar", FutureWarning)])
         assert recwarn.list == []
-        assert getvalue(output) == (
-            f"[warnings][deprecationwarning] foo\n  {__file__}:{lineno}\n"
-            + f"[warnings][futurewarning] bar\n  {__file__}:{lineno}\n"
-        )
+        assert getvalue(output) == "".join([
+            f"[deprecationwarning][warning] foo ({__file__}:{lineno})\n",
+            f"[futurewarning][warning] bar ({__file__}:{lineno})\n",
+        ])
 
     @pytest.mark.parametrize("log", [{"capture_warnings": True}], indirect=["log"])
     def test_capture_consecutive_once(
@@ -489,7 +538,7 @@ class TestCaptureWarnings:
     ):
         lineno = self._warn([("foo", UserWarning), ("foo", UserWarning)], "once")
         assert recwarn.list == []
-        assert getvalue(output) == f"[warnings][userwarning] foo\n  {__file__}:{lineno}\n"
+        assert getvalue(output) == f"[userwarning][warning] foo ({__file__}:{lineno})\n"
 
     @pytest.mark.parametrize("log", [{"capture_warnings": True}], indirect=["log"])
     @pytest.mark.parametrize(
